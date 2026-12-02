@@ -210,3 +210,10 @@ def mock_etfsbrasil_cdib11_html():
     """HTML do CDIB11 com formato novo (séries LZString + JSON e chunks inline)."""
     from pathlib import Path
     return (Path(__file__).parent / "fixtures" / "etfsbrasil_cdib11.html").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def mock_etfsbrasil_divo11_push_separado_html():
+    """HTML do DIVO11 com os dados dos chunks num push separado do header ``<id>:T<len>,``."""
+    from pathlib import Path
+    return (Path(__file__).parent / "fixtures" / "etfsbrasil_divo11_push_separado.html").read_text(encoding="utf-8")

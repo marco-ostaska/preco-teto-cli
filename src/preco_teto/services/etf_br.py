@@ -9,7 +9,7 @@ import requests
 from bs4 import BeautifulSoup
 
 _ETFSBR_BASE = "https://www.etfsbrasil.com.br/etfs"
-_SERIES_RE = re.compile(r'series\\":\\"\$([0-9a-f]+)')
+_SERIES_RE = re.compile(r'series\\":\\"\$([0-9a-f]+)', re.I)  # "series", "quotationsSeries", ...
 _PUSH_RE = re.compile(r'self\.__next_f\.push\(\[1,"(.+?)"\]\)', re.S)
 _ROW_HEADER_RE = re.compile(r"^[0-9a-f]+:[A-Za-z]")
 _T_CHUNK_RE = re.compile(r"^([0-9a-f]+):T")
@@ -160,14 +160,6 @@ def _parse_cotistas(soup: BeautifulSoup) -> int | None:
     return None
 
 
-def _decode_push(raw: str) -> str:
-    return json.loads(
-        '"'
-        + raw.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
-        + '"'
-    )
-
-
 def _unescape_js_literal(raw: str) -> str:
     """Decodes a JS string literal (as found inside an RSC push) to its real value."""
     return json.loads('"' + raw.replace("\n", "\\n").replace("\r", "\\r") + '"')
@@ -236,30 +228,27 @@ def _extract_inline_series(push: str) -> str | None:
 
 def _concat_t_chunk(pushes: list[str], chunk_id: str) -> str:
     header = f"{chunk_id}:T"
-    start = next(
-        (
-            i
-            for i, p in enumerate(pushes)
-            if p.startswith(header) or p.rfind(header) >= 0 and p[p.rfind(header) :].startswith(header)
-        ),
-        None,
-    )
+    start = next((i for i, p in enumerate(pushes) if header in p), None)
     if start is None:
         return ""
     push = pushes[start]
-    tail = push[push.rfind(header) + len(header) :]
-    comma = tail.find(",")
-    if comma >= 0:
-        inline = tail[comma + 1 :]
-        if inline:
-            return _unescape_js_literal(inline)
+    after = push[push.rfind(header) + len(header) :]
+    header_match = re.match(r"([0-9a-f]+),", after)
+    declared = int(header_match.group(1), 16) if header_match else None
+    inline = after[header_match.end() :] if header_match else ""
+    if inline:
+        return _unescape_js_literal(inline)
     parts: list[str] = []
+    total = 0
     j = start + 1
     while j < len(pushes):
         push = pushes[j]
         if _ROW_HEADER_RE.match(push):
             break
-        parts.append(_decode_push(push))
+        parts.append(push)
+        total += len(push.encode("utf-8"))
+        if declared is not None and total >= declared:
+            break
         j += 1
     return "".join(parts)
 
@@ -347,37 +336,70 @@ def _lz_decompress_from_utf16(payload: str) -> str | None:
     return _lz_decompress(len(payload), 16384, lambda i: ord(payload[i]) - 32)
 
 
-def _series_values(payload: str) -> list[tuple[str, list[float]]] | None:
-    """Decodes a series payload (LZString UTF-16 + JSON, current site) into (name, values).
+_52W_MS = 365 * 24 * 60 * 60 * 1000
 
-    Returns None when the payload is not in that format (old site raw-bytes chunks).
-    """
+
+def _decode_series_json(payload: str) -> object | None:
     dec = _lz_decompress_from_utf16(payload)
     if not dec:
         return None
     try:
-        parsed = json.loads(dec)
+        return json.loads(dec)
     except ValueError:
         return None
-    if not isinstance(parsed, list):
+
+
+def _iter_json_series(parsed):
+    if isinstance(parsed, list):
+        items = parsed
+    elif isinstance(parsed, dict):
+        items = parsed.values()
+    else:
+        return
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("data"), list):
+            yield item
+
+
+def _series_values(payload: str) -> list[tuple[str, list[tuple[int, float]]]] | None:
+    """Decodes a series payload (LZString UTF-16 + JSON) into (name, [(timestamp, value)]).
+
+    Accepts both the old list-of-series shape and the current dict-of-series shape.
+    Returns None when the payload is not in that format (old site raw-bytes chunks).
+    """
+    parsed = _decode_series_json(payload)
+    if parsed is None:
+        try:
+            unescaped = _unescape_js_literal(payload)
+        except ValueError:
+            return None
+        if unescaped == payload:
+            return None
+        parsed = _decode_series_json(unescaped)
+    if parsed is None:
         return None
-    out: list[tuple[str, list[float]]] = []
-    for series in parsed:
-        if not isinstance(series, dict):
-            continue
-        data = series.get("data") or []
-        vals = [p[1] for p in data if isinstance(p, (list, tuple)) and len(p) >= 2]
-        if vals:
-            out.append((series.get("name", ""), vals))
+    out: list[tuple[str, list[tuple[int, float]]]] = []
+    for series in _iter_json_series(parsed):
+        points: list[tuple[int, float]] = []
+        for point in series["data"]:
+            if not isinstance(point, (list, tuple)) or len(point) < 2:
+                continue
+            value = point[1]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            timestamp = point[0] if isinstance(point[0], (int, float)) else 0
+            points.append((int(timestamp), float(value)))
+        if points:
+            out.append((str(series.get("name", "")), points))
     return out or None
 
 
 def _parse_latest_spread(payload: str) -> float | None:
     series = _series_values(payload)
     if series is not None:
-        for _, vals in series:
-            if vals and 0.001 < abs(vals[-1]) < 3:
-                return vals[-1]
+        for _, points in series:
+            if points and 0.001 < abs(points[-1][1]) < 3:
+                return points[-1][1]
     blob = bytes(ord(c) & 0xFF for c in payload)
     for i in range(len(blob) - 4, -1, -1):
         value = struct.unpack_from("<f", blob, i)[0]
@@ -391,15 +413,19 @@ def _parse_quotation_52w(payload: str, cotacao: float) -> tuple[float | None, fl
     if series is not None:
         best = None
         best_dist = float("inf")
-        for _, vals in series:
-            if not vals:
+        for _, points in series:
+            if not points:
                 continue
-            dist = abs(vals[-1] - cotacao)
+            dist = abs(points[-1][1] - cotacao)
             if dist < best_dist:
                 best_dist = dist
-                best = vals
+                best = points
         if best and len(best) >= 2:
-            return min(best), max(best)
+            cutoff = best[-1][0] - _52W_MS
+            window = [value for timestamp, value in best if timestamp >= cutoff]
+            if len(window) < 2:
+                window = [value for _, value in best]
+            return min(window), max(window)
     blob = bytes(ord(c) & 0xFF for c in payload)
     for lo_mult, hi_mult in ((0.77, 1.11), (0.6, 1.4), (0.5, 1.5), (0.4, 1.6), (0.3, 2.0)):
         lo = cotacao * lo_mult
