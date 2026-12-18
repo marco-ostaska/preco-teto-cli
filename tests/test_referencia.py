@@ -232,7 +232,10 @@ def test_fetch_ipca_usa_serie_433_ultimos_12(monkeypatch):
     monkeypatch.setattr(bc.requests, "get", get)
 
     assert fetch_ipca() == pytest.approx(6.00)
-    assert "sgs.433/dados/ultimos/12" in get.call_args.args[0]
+    get.assert_called_once_with(
+        "https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados/ultimos/12",
+        timeout=bc._TIMEOUT,
+    )
 
 
 def test_indices_br_nao_cacheia_ipca_none(tmp_path, monkeypatch):

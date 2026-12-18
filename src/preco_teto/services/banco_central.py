@@ -18,11 +18,12 @@ def _bcb_url(codigo_serie: int, anos: int = 1) -> str:
     )
 
 
-def _bcb_ultimos_url(codigo_serie: int, ultimos: int) -> str:
-    return (
+def _bcb_ultimos_url(codigo_serie: int, ultimos: int, *, formato_explicito: bool = True) -> str:
+    url = (
         f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{codigo_serie}"
-        f"/dados/ultimos/{ultimos}?formato=json"
+        f"/dados/ultimos/{ultimos}"
     )
+    return f"{url}?formato=json" if formato_explicito else url
 
 
 def _bcb_get(url: str, timeout: int = _TIMEOUT) -> list | None:
@@ -85,7 +86,8 @@ def cdi_anualizado_asof(cdi_daily: pd.Series, as_of: pd.Timestamp) -> float | No
 
 def fetch_ipca() -> float | None:
     """IPCA acumulado 12 meses (soma das últimas 12 leituras mensais). Retorna %."""
-    dados = _bcb_get(_bcb_ultimos_url(433, 12))
+    # The explicit format can yield an empty 304. The default response is JSON.
+    dados = _bcb_get(_bcb_ultimos_url(433, 12, formato_explicito=False))
     if not dados:
         return None
     try:
