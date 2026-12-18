@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import textwrap
-
-from rich.console import Console
+from rich.console import Console, Group, RenderableType
+from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from rich import box
@@ -45,47 +44,66 @@ def _teto_row_usd(label: str, valor: float | None, cotacao: float | None) -> tup
     return label, f"[red]{fmt}[/red]", f"[red]{pct_str}[/red]", "[red]✗[/red]"
 
 
-def _title(ticker, nome, moeda, cotacao):
-    prefixo = f"{ticker} - {nome}" if nome else ticker
-    return f"{prefixo}  {moeda} {cotacao:.2f}"
+def _valuation_table() -> Table:
+    compact = console.width < 60
+    table = Table(box=box.SIMPLE_HEAVY, expand=True, padding=(0, 1), pad_edge=False)
+    table.add_column("Método", style="bold", overflow="fold", ratio=1 if compact else None)
+    if not compact:
+        table.add_column("Critério", style="dim", overflow="fold")
+    table.add_column("Valor", justify="right", no_wrap=True)
+    table.add_column("Pot." if compact else "Potencial", justify="right", no_wrap=True)
+    table.add_column("Status", justify="center", no_wrap=True)
+    return table
 
 
-def _print_cabecalho_ativo(ticker: str, nome: str | None, moeda: str, cotacao: float) -> None:
-    linha = Text()
-    linha.append(f"{ticker}  ", style="bold")
-    linha.append(f"{moeda} {cotacao:.2f}", style="bold")
-    console.print(linha)
-    if nome:
-        console.print(textwrap.fill(nome, width=72), style="dim")
+def _add_valuation_row(
+    table: Table, label: str, value: str, potential: str, status: str,
+) -> None:
+    method, separator, criterion = label.partition(" (")
+    method = method.rstrip()
+    criterion = criterion.removesuffix(")")
+    if len(table.columns) == 5:
+        label_cells = (method, criterion)
+    else:
+        label_cells = (f"{method}\n[dim]{criterion}[/dim]" if separator else method,)
+    if value == "—":
+        potential = potential or "—"
+        status = status or "—"
+    table.add_row(*label_cells, value, potential, status)
 
 
-def _print_rodape_etfbr(data, indices, termometro=None) -> None:
-    linha1 = [f"CDI: {indices.cdi}%", f"IPCA: {indices.ipca}%"]
-    if termometro:
-        linha1.append(f"Termômetro: {termometro}")
-    if data.taxa_adm_pct is not None:
-        linha1.append(f"Taxa adm: {data.taxa_adm_pct:.2f}%")
-    console.print("   ".join(linha1))
-    if data.indice:
-        console.print(f"Índice: {data.indice}")
-    linha3 = []
-    if data.cotistas is not None:
-        linha3.append(f"Cotistas: {data.cotistas:,}".replace(",", "."))
-    if data.cnpj:
-        linha3.append(f"CNPJ: {data.cnpj}")
-    if linha3:
-        console.print("   ".join(linha3))
+def _print_dashboard(
+    name: str, quote: str, table: Table,
+    *sections: tuple[str, RenderableType], reference: str | None = None,
+) -> None:
+    header = Table.grid(expand=True, padding=(0, 1))
+    header.add_column(ratio=1)
+    header.add_column(justify="right", no_wrap=True)
+    header.add_row(Text(name, style="bold"), Text(quote, style="bold cyan"))
+
+    heading = Group(header, Text(reference, style="dim")) if reference else header
+    valuation = Panel(table, title="Preço-teto", title_align="left", border_style="dim")
+    indicators = [
+        Panel(content, title=title, title_align="left", border_style="dim")
+        for title, content in sections
+    ]
+    console.print()
+    console.print()
+    console.print(Panel(heading, border_style="dim"))
+    if console.width < 120:
+        console.print(Group(valuation, *indicators))
+        return
+
+    body = Table.grid(expand=True, padding=(0, 1), pad_edge=False)
+    body.add_column(ratio=3)
+    body.add_column(ratio=2)
+    body.add_row(valuation, Group(*indicators))
+    console.print(body)
 
 
 def render_acao(ticker, cotacao, is_br, tetos: dict, indices, termometro=None, nome=None, dividend_yield=None, dy_medio=None, roe=None, roe_medio_5a=None, roe_tendencia=None, roe_r2=None, roe_ajustado=None, alavancagem=None, ultimo_dividendo=None, mes_ano_dividendo=None, fundamentos=None):
     moeda = "R$" if is_br else "$"
-    console.print()
-    console.print()
-    t = Table(title=_title(ticker, nome, moeda, cotacao), box=box.SIMPLE_HEAVY)
-    t.add_column("Teto", style="bold")
-    t.add_column("Valor", justify="right")
-    t.add_column("Potencial", justify="right")
-    t.add_column("")
+    t = _valuation_table()
 
     labels = {
         "teto_por_lucro": "Teto por Lucro  (heurística)",
@@ -97,46 +115,47 @@ def render_acao(ticker, cotacao, is_br, tetos: dict, indices, termometro=None, n
         "teto_vpa_roe_inflacao": "Teto VPA/ROE    (IPCA/CPI)",
         "teto_margem":    "Teto Margem     (52w high/low)",
     }
+    format_row = _teto_row if is_br else _teto_row_usd
     for key, label in labels.items():
-        t.add_row(*_teto_row(label, tetos.get(key), cotacao))
+        _add_valuation_row(t, *format_row(label, tetos.get(key), cotacao))
 
-    console.print(t)
-
+    sections = []
+    profitability = []
     if roe is not None:
-        console.print(f"ROE: {roe:.2f}%")
+        profitability.append(f"ROE: {roe:.2f}%")
     if roe_medio_5a is not None:
         tendencia = f"{roe_tendencia:+.2f} p.p./ano" if roe_tendencia is not None else "—"
         confianca = f"{roe_r2:.2f}" if roe_r2 is not None else "—"
         ajustado = f"{roe_ajustado:.2f}%" if roe_ajustado is not None else "—"
-        console.print(f"ROE médio: {roe_medio_5a:.2f}%   Ajustado: {ajustado}   Tendência: {tendencia}   R²: {confianca}")
-    for linha in linhas(alavancagem, is_br):
-        console.print(linha)
+        profitability.extend([
+            f"ROE médio: {roe_medio_5a:.2f}%   Ajustado: {ajustado}",
+            f"Tendência: {tendencia}   R²: {confianca}",
+        ])
+    if profitability:
+        sections.append(("Rentabilidade (ROE)", Text("\n".join(profitability))))
+    sections.append(("Endividamento", Text("\n".join(linhas(alavancagem, is_br)))))
 
     if is_br:
-        console.print(f"CDI: {indices.cdi}%   IPCA: {indices.ipca}%" + (f"   Termômetro: {termometro}" if termometro else ""))
+        macro = [f"CDI: {indices.cdi}%   IPCA: {indices.ipca}%"]
     else:
-        console.print(f"Fed Funds: {indices.fed_funds}%   CPI: {indices.cpi}%" + (f"   Termômetro: {termometro}" if termometro else ""))
-
+        macro = [f"Fed Funds: {indices.fed_funds}%   CPI: {indices.cpi}%"]
+    if termometro:
+        macro.append(f"Termômetro: {termometro}")
     if ultimo_dividendo is not None and mes_ano_dividendo is not None:
-        moeda = "R$" if is_br else "$"
         dy_str = f"   DY: {dividend_yield:.2f}%" if dividend_yield else ""
-        console.print(f"Último div: {moeda} {ultimo_dividendo:.2f} ({mes_ano_dividendo}){dy_str}")
+        macro.append(f"Último div: {moeda} {ultimo_dividendo:.2f} ({mes_ano_dividendo}){dy_str}")
+    sections.append(("Macro e dividendos", Text("\n".join(macro))))
 
-    referencia = linha_fundamentos(fundamentos)
-    if referencia:
-        console.print(referencia)
-
+    _print_dashboard(
+        f"{ticker} • {nome}" if nome else ticker,
+        f"Cotação: {moeda} {cotacao:.2f}", t, *sections,
+        reference=linha_fundamentos(fundamentos),
+    )
 
 def render_fii(ticker, cotacao, tetos: dict, indices, termometro=None, nome=None,
                ultimo_dividendo=None, mes_ano_dividendo=None, dy_mensal=None,
                dividend_yield_12m=None):
-    console.print()
-    console.print()
-    t = Table(title=_title(ticker, nome, "R$", cotacao), box=box.SIMPLE_HEAVY)
-    t.add_column("Teto", style="bold")
-    t.add_column("Valor", justify="right")
-    t.add_column("Potencial", justify="right")
-    t.add_column("")
+    t = _valuation_table()
 
     for label, key in [
         ("Teto por DY  (heurística)", "teto_por_dy"),
@@ -145,81 +164,92 @@ def render_fii(ticker, cotacao, tetos: dict, indices, termometro=None, nome=None
         ("VPA", "vpa"),
         ("Teto Margem  (52w high/low)", "teto_margem"),
     ]:
-        t.add_row(*_teto_row(label, tetos.get(key), cotacao))
-    console.print(t)
-    footer = f"CDI: {indices.cdi}%   IPCA: {indices.ipca}%"
+        _add_valuation_row(t, *_teto_row(label, tetos.get(key), cotacao))
+    details = [f"CDI: {indices.cdi}%   IPCA: {indices.ipca}%"]
     if ultimo_dividendo is not None and mes_ano_dividendo is not None:
-        footer += f"   Último div: R$ {ultimo_dividendo:.2f} ({mes_ano_dividendo}) DY: {dy_mensal:.2f}%" if dy_mensal else f"   Último div: R$ {ultimo_dividendo:.2f} ({mes_ano_dividendo})"
+        dy = f" DY: {dy_mensal:.2f}%" if dy_mensal else ""
+        details.append(f"Último div: R$ {ultimo_dividendo:.2f} ({mes_ano_dividendo}){dy}")
     if termometro:
-        footer += f"   Termômetro: {termometro}"
+        details.append(f"Termômetro: {termometro}")
     if dividend_yield_12m is not None:
-        footer += f"   DY 12m: {dividend_yield_12m:.2f}%"
-    console.print(footer)
+        details.append(f"DY 12m: {dividend_yield_12m:.2f}%")
+    _print_dashboard(
+        f"{ticker} • {nome}" if nome else ticker,
+        f"Cotação: R$ {cotacao:.2f}", t,
+        ("Macro e rendimentos", Text("\n".join(details))),
+    )
 
 
 def render_etf(ticker, cotacao, tetos: dict, indices, termometro=None, nome=None,
                p_fcf_agregado=None, peg_agregado=None, cobertura_p_fcf=None, cobertura_peg=None):
-    console.print()
-    console.print()
-    t = Table(title=_title(ticker, nome, "R$", cotacao), box=box.SIMPLE_HEAVY)
-    t.add_column("Teto", style="bold")
-    t.add_column("Valor", justify="right")
-    t.add_column("Potencial", justify="right")
-    t.add_column("")
-    t.add_row(*_teto_row("Teto PL (-6%)", tetos.get("teto_pl"), cotacao))
-    t.add_row(*_teto_row("PL por Cota", tetos.get("pl_cota"), cotacao))
-    t.add_row(*_teto_row("Teto Margem (52w high/low)", tetos.get("teto_margem"), cotacao))
-    console.print(t)
-    _render_etf_multiplos(p_fcf_agregado, peg_agregado, cobertura_p_fcf, cobertura_peg)
-    footer = f"CDI: {indices.cdi}%   IPCA: {indices.ipca}%"
+    t = _valuation_table()
+    _add_valuation_row(t, *_teto_row("Teto PL (-6%)", tetos.get("teto_pl"), cotacao))
+    _add_valuation_row(t, *_teto_row("PL por Cota", tetos.get("pl_cota"), cotacao))
+    _add_valuation_row(t, *_teto_row("Teto Margem (52w high/low)", tetos.get("teto_margem"), cotacao))
+    sections = []
+    multiples = _etf_multiplos(p_fcf_agregado, peg_agregado, cobertura_p_fcf, cobertura_peg)
+    if multiples is not None:
+        sections.append(("Múltiplos (top holdings)", multiples))
+    macro = f"CDI: {indices.cdi}%   IPCA: {indices.ipca}%"
     if termometro:
-        footer += f"   Termômetro: {termometro}"
-    console.print(footer)
+        macro += f"\nTermômetro: {termometro}"
+    sections.append(("Macro", Text(macro)))
+    _print_dashboard(
+        f"{ticker} • {nome}" if nome else ticker,
+        f"Cotação: R$ {cotacao:.2f}", t, *sections,
+    )
 
 
 def render_etfbr(data, tetos: dict, indices, termometro=None):
-    console.print()
-    console.print()
-    _print_cabecalho_ativo(data.ticker, data.nome, "R$", data.cotacao)
-    t = Table(
-        box=box.SIMPLE_HEAVY,
-        show_header=True,
-        header_style="bold",
-        pad_edge=False,
-        padding=(0, 1),
-    )
-    t.add_column("Teto", style="bold", min_width=18)
-    t.add_column("Valor", justify="right", min_width=12)
-    t.add_column("Potencial", justify="right", min_width=10)
-    t.add_column("", min_width=3)
-    t.add_row(*_teto_row("VP/cota", tetos.get("pl_cota"), data.cotacao))
-    t.add_row(*_teto_row("Teto NAV", tetos.get("teto_nav"), data.cotacao))
+    t = _valuation_table()
+    _add_valuation_row(t, *_teto_row("VP/cota", tetos.get("pl_cota"), data.cotacao))
+    _add_valuation_row(t, *_teto_row("Teto NAV", tetos.get("teto_nav"), data.cotacao))
     premio = tetos.get("premio_desconto_pct")
     if premio is not None:
         cor = "green" if premio <= 0 else "red"
-        t.add_row("Prêmio/desconto", f"[{cor}]{premio:+.2f}%[/{cor}]", "", "")
-    t.add_row(*_teto_row("Teto Margem (52w)", tetos.get("teto_margem"), data.cotacao))
-    console.print(t)
-    _print_rodape_etfbr(data, indices, termometro)
+        _add_valuation_row(t, "Prêmio/desconto", f"[{cor}]{premio:+.2f}%[/{cor}]", "", "")
+    _add_valuation_row(t, *_teto_row("Teto Margem (52w)", tetos.get("teto_margem"), data.cotacao))
+
+    sections = []
+    fund = []
+    if data.indice:
+        fund.append(f"Índice: {data.indice}")
+    if data.taxa_adm_pct is not None:
+        fund.append(f"Taxa adm: {data.taxa_adm_pct:.2f}%")
+    if data.cotistas is not None:
+        fund.append(f"Cotistas: {data.cotistas:,}".replace(",", "."))
+    if data.cnpj:
+        fund.append(f"CNPJ: {data.cnpj}")
+    if fund:
+        sections.append(("Dados do ETF", Text("\n".join(fund))))
+    macro = f"CDI: {indices.cdi}%   IPCA: {indices.ipca}%"
+    if termometro:
+        macro += f"\nTermômetro: {termometro}"
+    sections.append(("Macro", Text(macro)))
+    _print_dashboard(
+        f"{data.ticker} • {data.nome}" if data.nome else data.ticker,
+        f"Cotação: R$ {data.cotacao:.2f}", t, *sections,
+    )
 
 
 def _color(texto: str, sinal: str) -> str:
     return f"[{sinal}]{texto}[/{sinal}]"
 
 
-def _render_etf_multiplos(p_fcf_agregado, peg_agregado, cobertura_p_fcf, cobertura_peg):
+def _etf_multiplos(p_fcf_agregado, peg_agregado, cobertura_p_fcf, cobertura_peg):
     if p_fcf_agregado is None and peg_agregado is None:
         return
 
+    warning = None
     coberturas = [c for c in (cobertura_p_fcf, cobertura_peg) if c is not None]
     if coberturas and min(coberturas) < 0.70:
         nivel = "baixa" if min(coberturas) < 0.50 else "moderada"
-        console.print(
-            f"[yellow]Aviso: cobertura {nivel} nos top holdings "
-            f"— múltiplos são aproximação, não o fundo inteiro.[/yellow]"
+        warning = Text(
+            f"Aviso: cobertura {nivel} nos top holdings "
+            "— múltiplos são aproximação, não o fundo inteiro.", style="yellow",
         )
 
-    m = Table(title="Múltiplos (top holdings)", box=box.SIMPLE_HEAVY)
+    m = Table(box=box.SIMPLE_HEAVY, expand=True)
     m.add_column("Métrica", style="bold")
     m.add_column("Valor", justify="right")
     m.add_column("Cobertura", justify="right")
@@ -249,7 +279,7 @@ def _render_etf_multiplos(p_fcf_agregado, peg_agregado, cobertura_p_fcf, cobertu
             cov_str,
             _color(mark, s_val),
         )
-    console.print(m)
+    return Group(warning, m) if warning is not None else m
 
 
 def _linhas_usd(data, tetos, r2_dxy, r2_cot):
@@ -275,18 +305,12 @@ def _linhas_usd(data, tetos, r2_dxy, r2_cot):
 
 
 def render_usd(data, tetos: dict, indices, fed=None, r2_dxy=None, r2_cot=None):
-    console.print()
-    console.print()
-    titulo = (
-        f"Spot comercial  USD/BRL  R$ {data.spot_comercial:.4f}"
+    quote = (
+        f"Spot comercial: R$ {data.spot_comercial:.4f}"
         if data.spot_comercial is not None
-        else f"PTAX  USD/BRL  R$ {data.spot:.4f}"
+        else f"PTAX: R$ {data.spot:.4f}"
     )
-    t = Table(title=titulo, box=box.SIMPLE_HEAVY)
-    t.add_column("Teto", style="bold")
-    t.add_column("Valor", justify="right")
-    t.add_column("Potencial", justify="right")
-    t.add_column("")
+    t = _valuation_table()
 
     for label, chave, nota in _linhas_usd(data, tetos, r2_dxy, r2_cot):
         rotulo, valor_cell, pct_cell, mark = _teto_row(
@@ -294,8 +318,7 @@ def render_usd(data, tetos: dict, indices, fed=None, r2_dxy=None, r2_cot=None):
         )
         if nota:
             mark = f"{mark} [dim]{nota}[/dim]" if mark else f"[dim]{nota}[/dim]"
-        t.add_row(rotulo, valor_cell, pct_cell, mark)
-    console.print(t)
+        _add_valuation_row(t, rotulo, valor_cell, pct_cell, mark)
 
     posicao = f"{data.margem_52 * 100:.0f}%" if data.margem_52 is not None else "—"
     faixa = (
@@ -303,8 +326,8 @@ def render_usd(data, tetos: dict, indices, fed=None, r2_dxy=None, r2_cot=None):
         if data.low_52 is not None and data.high_52 is not None
         else "—"
     )
-    console.print(
-        f"Termômetro: {termometro_margem(data.margem_52)}   "
+    market = (
+        f"Termômetro: {termometro_margem(data.margem_52)}\n"
         f"Posição 52w: {posicao}   Faixa: {faixa}"
     )
     fed_txt = f"{fed}%" if fed is not None else "—"
@@ -317,41 +340,41 @@ def render_usd(data, tetos: dict, indices, fed=None, r2_dxy=None, r2_cot=None):
         ptax_txt = f"R$ {data.spot:.4f} ({ptax_dt})"
     else:
         ptax_txt = "—"
-    console.print(f"CDI: {indices.cdi}%   Fed: {fed_txt}   PTAX: {ptax_txt}")
+    macro = f"CDI: {indices.cdi}%   Fed: {fed_txt}\nPTAX: {ptax_txt}"
+
+    flows = []
 
     if data.dxy is not None:
         pctl = f"   (%il 3a: {data.dxy_pctl:.0f})" if data.dxy_pctl is not None else ""
-        console.print(f"DXY: {data.dxy:.2f}{pctl}")
+        flows.append(f"DXY: {data.dxy:.2f}{pctl}")
     if data.cot is not None:
         cot_dt = f"{data.cot.data.day:02d}/{data.cot.data.month:02d}/{data.cot.data.year}"
-        console.print(
+        flows.append(
             f"COT BRL {cot_dt}: asset_mgr {data.cot.am_net_pct:+.1f}% OI "
             f"(%il {data.cot.am_pctl:.0f})   "
             f"lev_net {data.cot.lev_net_pct:+.1f}% OI (%il {data.cot.lev_pctl:.0f})"
         )
     if data.ewz is not None and data.ibov is not None:
         desvio = f"   Desvio fluxo: z={data.desvio_z:+.2f}" if data.desvio_z is not None else ""
-        console.print(f"EWZ: {data.ewz:.2f}   IBOV: {data.ibov:,.0f}{desvio}".replace(",", "."))
+        flows.append(f"EWZ: {data.ewz:.2f}   IBOV: {data.ibov:,.0f}{desvio}".replace(",", "."))
     uup_px, uup_nav = data.uup
     udn_px, udn_nav = data.udn
     if uup_px is not None or udn_px is not None:
         uup_txt = f"{uup_px:.2f} (NAV {uup_nav:.2f})" if uup_px and uup_nav else "—"
         udn_txt = f"{udn_px:.2f} (NAV {udn_nav:.2f})" if udn_px and udn_nav else "—"
-        console.print(f"UUP: {uup_txt}   UDN: {udn_txt}")
+        flows.append(f"UUP: {uup_txt}   UDN: {udn_txt}")
+
+    sections = [("Faixa de 52 semanas", Text(market)), ("Juros e PTAX", Text(macro))]
+    if flows:
+        sections.append(("Fluxo e posicionamento", Text("\n".join(flows))))
+    _print_dashboard("USD/BRL", quote, t, *sections)
 
 
 def render_crypto(data, tetos: dict, termometro=None, r2_btc=None, r2_ouro=None, r2_dxy=None):
-    console.print()
-    console.print()
     symbol = (data.symbol or data.id or "?").upper()
-    titulo = f"{symbol}  $ {data.cotacao:.2f}" if data.cotacao is not None else symbol
-    if getattr(data, "name", None):
-        titulo = f"{symbol} - {data.name}  $ {data.cotacao:.2f}" if data.cotacao is not None else f"{symbol} - {data.name}"
-    t = Table(title=titulo, box=box.SIMPLE_HEAVY)
-    t.add_column("Teto", style="bold")
-    t.add_column("Valor", justify="right")
-    t.add_column("Potencial", justify="right")
-    t.add_column("")
+    name = getattr(data, "name", None)
+    quote = f"Cotação: $ {data.cotacao:.2f}" if data.cotacao is not None else "Cotação: —"
+    t = _valuation_table()
 
     linhas = [("Teto Margem (52w)", "teto_margem", None)]
     if data.id != "bitcoin" and tetos.get("teto_vs_btc") is not None:
@@ -383,8 +406,7 @@ def render_crypto(data, tetos: dict, termometro=None, r2_btc=None, r2_ouro=None,
         )
         if nota:
             mark = f"{mark} [dim]{nota}[/dim]" if mark else f"[dim]{nota}[/dim]"
-        t.add_row(rotulo, valor_cell, pct_cell, mark)
-    console.print(t)
+        _add_valuation_row(t, rotulo, valor_cell, pct_cell, mark)
 
     termo = termometro if termometro is not None else termometro_margem(data.margem_52)
     posicao = f"{data.margem_52 * 100:.0f}%" if data.margem_52 is not None else "—"
@@ -393,22 +415,22 @@ def render_crypto(data, tetos: dict, termometro=None, r2_btc=None, r2_ouro=None,
         if data.low_52 is not None and data.high_52 is not None
         else "—"
     )
-    console.print(f"Termômetro: {termo}   Posição 52w: {posicao}   Faixa: {faixa}")
+    trend = f"Termômetro: {termo}\nPosição 52w: {posicao}   Faixa: {faixa}"
     ath_txt = f"$ {data.ath:.2f}" if data.ath is not None else "—"
     ath_dd = f" ({data.ath_change_pct:+.1f}%)" if data.ath_change_pct is not None else ""
-    console.print(f"ATH: {ath_txt}{ath_dd}")
+    market = [f"ATH: {ath_txt}{ath_dd}"]
     mcap_txt = f"{data.mcap:,.0f}".replace(",", ".") if data.mcap is not None else "—"
     rank_txt = str(data.rank) if data.rank is not None else "—"
-    console.print(f"Mcap: $ {mcap_txt}   Rank: {rank_txt}")
+    market.append(f"Mcap: $ {mcap_txt}   Rank: {rank_txt}")
     circ = f"{data.circ_supply:,.0f}".replace(",", ".") if data.circ_supply is not None else "—"
     max_s = f"{data.max_supply:,.0f}".replace(",", ".") if data.max_supply is not None else "—"
-    console.print(f"Supply circ/max: {circ} / {max_s}")
+    market.append(f"Supply circ/max: {circ} / {max_s}")
     vol = f"{data.volume_24h:,.0f}".replace(",", ".") if data.volume_24h is not None else "—"
     d30 = f"{data.change_30d:+.1f}%" if data.change_30d is not None else "—"
     d1y = f"{data.change_1y:+.1f}%" if data.change_1y is not None else "—"
-    console.print(f"Vol 24h: $ {vol}   Δ30d: {d30}   Δ1y: {d1y}")
+    market.append(f"Vol 24h: $ {vol}   Δ30d: {d30}   Δ1y: {d1y}")
     if data.btc_dominance_pct is not None:
-        console.print(f"BTC dominance: {data.btc_dominance_pct:.1f}%")
+        market.append(f"BTC dominance: {data.btc_dominance_pct:.1f}%")
     onchain_parts = []
     fees_30d = getattr(data, "fees_30d", None)
     if fees_30d is not None:
@@ -422,21 +444,24 @@ def render_crypto(data, tetos: dict, termometro=None, r2_btc=None, r2_ouro=None,
     dex = getattr(data, "dex_vol_24h", None)
     if dex is not None:
         onchain_parts.append(f"DEX vol 24h: $ {dex:,.0f}".replace(",", "."))
+    sections = [("Faixa de 52 semanas", Text(trend)), ("Mercado", Text("\n".join(market)))]
     if onchain_parts:
-        console.print("   ".join(onchain_parts))
-    if getattr(data, "source", None):
-        console.print(f"[dim]{data.source}[/dim]")
+        sections.append(("On-chain", Text("\n".join(onchain_parts))))
+    _print_dashboard(
+        f"{symbol} • {name}" if name else symbol, quote, t, *sections,
+        reference=getattr(data, "source", None),
+    )
 
 
 def render_indices(br):
-    console.print()
-    console.print()
-    t = Table(title="Índices de Referência BR", box=box.SIMPLE_HEAVY)
-    t.add_column("Índice")
+    t = Table(box=box.SIMPLE_HEAVY, expand=True)
+    t.add_column("Índice", style="bold")
     t.add_column("Valor", justify="right")
     t.add_row("CDI", f"{br.cdi}%" if br.cdi else "—")
     t.add_row("IPCA (12m)", f"{br.ipca}%" if br.ipca else "—")
-    console.print(t)
+    console.print()
+    console.print()
+    console.print(Panel(t, title="Índices de Referência BR", title_align="left", border_style="dim", expand=False))
 
 
 def _pct(v):

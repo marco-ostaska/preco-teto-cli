@@ -49,16 +49,53 @@ TETOS_FII = {
 }
 
 
-def _console(monkeypatch):
+def _console(monkeypatch, width=140, force_terminal=False):
     import io
 
     from rich.console import Console
 
     buf = io.StringIO()
     monkeypatch.setattr(
-        tabela, "console", Console(file=buf, width=140, force_terminal=False)
+        tabela, "console", Console(
+            file=buf, width=width, force_terminal=force_terminal,
+            color_system="standard" if force_terminal else None,
+            no_color=not force_terminal,
+        ),
     )
     return buf
+
+
+@pytest.mark.parametrize("width", [48, 64, 140])
+def test_painel_acao_adapta_colunas_sem_perder_dados(monkeypatch, width):
+    buf = _console(monkeypatch, width)
+    tabela.render_acao(
+        "KEPL3", 6.42, True, TETOS_ACAO, _indices(),
+        roe=24.5, fundamentos=FUNDAMENTOS_DEFASADOS,
+    )
+
+    out = buf.getvalue()
+    assert "Cotação: R$ 6.42" in out
+    assert "Dados: 2T2026 (30/06/2026)" in out
+    assert ("Critério" if width >= 60 else "heurística") in out
+    assert "Status" in out
+    assert "ROE: 24.50%" in out
+    assert "R$ 9.00" in out
+    assert all(len(line) <= width for line in out.splitlines())
+    assert any(
+        "Preço-teto" in line and "Rentabilidade" in line
+        for line in out.splitlines()
+    ) == (width == 140)
+
+
+def test_painel_fii_preserva_cores_dos_status(monkeypatch):
+    buf = _console(monkeypatch, force_terminal=True)
+    tabela.render_fii("HGLG11", 100.0, TETOS_FII, _indices())
+
+    out = buf.getvalue()
+    assert "\x1b[32m✓" in out
+    assert "\x1b[31m✗" in out
+    assert "Macro e rendimentos" in out
+
 
 def test_tabela_render_acao_sem_coluna_preco_potencial(monkeypatch):
     buf = _console(monkeypatch)
